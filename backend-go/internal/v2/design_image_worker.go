@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+const designGenerationConcurrency = 40
+
 type DesignImageService struct {
 	repo         *Repository
 	dir          string
@@ -98,7 +100,7 @@ func (s *DesignImageService) Start(parent context.Context) error {
 	log.Printf("design generation worker started: pid=%d", os.Getpid())
 	ctx, cancel := context.WithCancel(parent)
 	s.cancel = cancel
-	for n := 0; n < 10; n++ {
+	for n := 0; n < designGenerationConcurrency; n++ {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -210,8 +212,7 @@ func (s *DesignImageService) generate(ctx context.Context, j *DesignImageJob) (*
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, fmt.Errorf("图片服务状态异常：%d", response.StatusCode)
 	}
-	// Network generation still has ten slots. Only large response decoding and
-	// saving share two memory slots, avoiding ten simultaneous image allocations.
+	// Limit concurrent image decoding and saving to two to bound memory use.
 	select {
 	case s.imageBuffers <- struct{}{}:
 		defer func() { <-s.imageBuffers }()

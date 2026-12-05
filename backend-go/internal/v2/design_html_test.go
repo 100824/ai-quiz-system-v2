@@ -625,7 +625,8 @@ func TestDesignSharedGenerationQueueOrder(t *testing.T) {
 	}
 }
 
-func TestDesignMixedWorkersShareTenSlots(t *testing.T) {
+func TestDesignMixedWorkersShareFortySlots(t *testing.T) {
+	const concurrency, jobs = 40, 50
 	_, r, imagePlan := setupDesignImages(t)
 	htmlPlan, err := r.SaveDesignPlan(DesignPlan{Title: "交互网页", OutputType: "html", Questions: []string{"目标", "步骤"}, ClassIDs: []int{2}})
 	if err != nil {
@@ -641,7 +642,7 @@ func TestDesignMixedWorkersShareTenSlots(t *testing.T) {
 			}
 		}
 	}
-	for n := 0; n < 20; n++ {
+	for n := 0; n < jobs; n++ {
 		cid, pid := 1, imagePlan.ID
 		if n%2 == 1 {
 			cid, pid = 2, htmlPlan.ID
@@ -668,7 +669,7 @@ func TestDesignMixedWorkersShareTenSlots(t *testing.T) {
 	t.Setenv("DEEPSEEK_KEY", "mixed-text-fixture")
 	t.Setenv("GLM_KEY", "mixed-backup-fixture")
 	var active, peak, total atomic.Int32
-	started, release := make(chan struct{}, 20), make(chan struct{})
+	started, release := make(chan struct{}, jobs), make(chan struct{})
 	var once sync.Once
 	finish := func() { once.Do(func() { close(release) }) }
 	data := designTestPNG(t)
@@ -711,20 +712,22 @@ func TestDesignMixedWorkersShareTenSlots(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	for n := 0; n < 10; n++ {
+	startDeadline := time.NewTimer(5 * time.Second)
+	defer startDeadline.Stop()
+	for n := 0; n < concurrency; n++ {
 		select {
 		case <-started:
-		case <-time.After(5 * time.Second):
-			t.Fatal("ten tasks did not start")
+		case <-startDeadline.C:
+			t.Fatalf("only %d of %d tasks started", n, concurrency)
 		}
 	}
 	select {
 	case <-started:
-		t.Fatal("more than ten tasks ran concurrently")
+		t.Fatalf("more than %d tasks ran concurrently", concurrency)
 	case <-time.After(100 * time.Millisecond):
 	}
-	if peak.Load() != 10 {
-		t.Fatal("worker pool did not reach ten")
+	if peak.Load() != concurrency {
+		t.Fatalf("peak concurrency = %d, want %d", peak.Load(), concurrency)
 	}
 	finish()
 	deadline := time.Now().Add(8 * time.Second)
@@ -733,7 +736,7 @@ func TestDesignMixedWorkersShareTenSlots(t *testing.T) {
 		if err = r.db.QueryRow(`SELECT (SELECT COUNT(*) FROM design_image_jobs WHERE status='succeeded')+(SELECT COUNT(*) FROM design_html_jobs WHERE status='succeeded')`).Scan(&completed); err != nil {
 			t.Fatal(err)
 		}
-		if completed == 20 {
+		if completed == jobs {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -741,7 +744,7 @@ func TestDesignMixedWorkersShareTenSlots(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if total.Load() != 20 || peak.Load() > 10 {
+	if total.Load() != jobs || peak.Load() > concurrency {
 		t.Fatal("mixed queue exceeded its shared limit")
 	}
 }
